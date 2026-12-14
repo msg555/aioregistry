@@ -461,23 +461,81 @@ class AsyncRegistryClient:
             except ValueError as exc:
                 raise RegistryException("Unexpected response getting repos") from exc
 
+    async def registry_repo_tags_iter(
+        self,
+        registry: Optional[Registry],
+        repo: List[str],
+        *,
+        page_size: Optional[int] = None,
+        last: Optional[str] = None,
+    ) -> AsyncIterable[str]:
+        """
+        Iterate over all tags for the given repo name, following the registry's
+        pagination links (RFC 5988 `Link: <...>; rel="next"` headers) until
+        every page has been fetched.
+
+        page_size is passed to the registry as the `n` query parameter; the
+        registry may return fewer results per page than requested. If last is
+        given, only tags lexically after it are returned.
+        """
+        query: List[Tuple[str, str]] = []
+        if page_size is not None:
+            if page_size <= 0:
+                raise ValueError("page_size must be positive")
+            query.append(("n", str(page_size)))
+        if last is not None:
+            query.append(("last", last))
+
+        path: str = f"/v2/{'/'.join(repo)}/tags/list"
+        if query:
+            path += "?" + urllib.parse.urlencode(query)
+
+        seen_pages = set()
+        while path:
+            if path in seen_pages:
+                raise RegistryException("Registry returned a pagination loop")
+            seen_pages.add(path)
+
+            async with await self._request(
+                "GET",
+                registry or self.default_registry,
+                path,
+            ) as response:
+                if response.status != 200:
+                    raise RegistryException(
+                        f"Unexpected response getting repo tags: {response.status}"
+                    )
+                try:
+                    tags = (await response.json())["tags"]
+                except (ValueError, KeyError, TypeError) as exc:
+                    raise RegistryException(
+                        "Unexpected response getting repo tags"
+                    ) from exc
+
+                next_link = response.links.get("next")
+                path = str(next_link["url"]) if next_link else ""
+
+            # Registries may return `"tags": null` for a repo with no tags.
+            for tag in tags or ():
+                yield tag
+
     async def registry_repo_tags(
-        self, registry: Optional[Registry], repo: List[str]
+        self,
+        registry: Optional[Registry],
+        repo: List[str],
+        *,
+        page_size: Optional[int] = None,
     ) -> List[str]:
         """
-        Return a list of all tags for the given repo name.
+        Return a list of all tags for the given repo name, fetching every page
+        of results from the registry.
         """
-        async with await self._request(
-            "GET",
-            registry or self.default_registry,
-            f"/v2/{'/'.join(repo)}/tags/list",
-        ) as response:
-            try:
-                return (await response.json())["tags"]
-            except ValueError as exc:
-                raise RegistryException(
-                    "Unexpected response getting repo tags"
-                ) from exc
+        return [
+            tag
+            async for tag in self.registry_repo_tags_iter(
+                registry, repo, page_size=page_size
+            )
+        ]
 
     async def copy_refs(
         self,
