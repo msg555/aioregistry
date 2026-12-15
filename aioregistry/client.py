@@ -506,7 +506,7 @@ class AsyncRegistryClient:
                         f"Unexpected response getting repo tags: {response.status}"
                     )
                 try:
-                    tags = (await response.json())["tags"]
+                    tags = (await response.json(content_type=None))["tags"]
                 except (ValueError, KeyError, TypeError) as exc:
                     raise RegistryException(
                         "Unexpected response getting repo tags"
